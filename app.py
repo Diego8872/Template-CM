@@ -32,7 +32,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 ARCHIVOS_FIJOS = {'razon': 'RAZON_SOCIAL_FSM.xlsx', 'proyectos': 'PROYECTOS.xlsx', 'ncm': 'NCM_LEY_MINERA.xlsx',
-                  'plantilla': 'EMPRESAS_SERVICIOS_V5.xlsx'}
+                  'plantilla': 'EMPRESAS_SERVICIOS_V5.xlsx', 'anexo': 'ANEXO_II_RES_73_26_SM.xlsx'}
 
 TRADUCCION_ORIGEN = {
     # América del Norte
@@ -301,6 +301,20 @@ def unidad_formato_nuevo(raw, validas):
         if v.split(' - ', 1)[-1].strip().upper() == nombre: return v, True
     return raw, False
 
+def cargar_anexo():
+    """Anexo II Res. 73/26 SM: NCM (10 caracteres) -> 'Partes y repuestos' (BIEN) o 'Insumos' (INSUMO)."""
+    if not os.path.exists(ARCHIVOS_FIJOS['anexo']):
+        raise FileNotFoundError(f"No se encontró {ARCHIVOS_FIJOS['anexo']} en el repositorio. Subilo junto a los otros archivos fijos.")
+    df = pd.read_excel(ARCHIVOS_FIJOS['anexo'], dtype=str)
+    df.columns = [str(c).strip() for c in df.columns]
+    c_ncm = find_col(df, ['NCM']) or df.columns[0]
+    c_tipo = find_col(df, ['INSUMO', 'BIEN']) or find_col(df, ['INSUMO']) or find_col(df, ['BIEN'])
+    out = {}
+    for _, r in df.iterrows():
+        t = str(r[c_tipo]).strip().upper()
+        out[str(r[c_ncm]).strip()[:10]] = 'Insumos' if t.startswith('INSUMO') else ('Partes y repuestos' if t.startswith('BIEN') else '')
+    return out
+
 def normalizar_clasificacion(v):
     """Lleva el texto al valor exacto que acepta la lista del formato nuevo (ej: 'partes y Repuestos' -> 'Partes y repuestos')."""
     t = ' '.join(str(v).split())
@@ -323,10 +337,10 @@ def generar_excel_servicios(items, inv, idx, n_partes, nro_ref, rs, reac=False):
     unidades = [str(c.value).strip() for c in wb['UnidadesMedida']['A'] if c.value]
     for fila in ws.iter_rows(min_row=2, max_row=ws.max_row):  # borra la fila de ejemplo de la plantilla
         for c in fila: c.value = None
-    clasif = normalizar_clasificacion(rs['ClasificacionDeArticulo'])
     obs = texto_parte(inv, idx, n_partes, reac)
     for r, it in enumerate(items, 2):
         p = it.get('proy') or {}
+        clasif = it.get('clasif') or None
         unidad, _ = unidad_formato_nuevo(it.get('unidad_di'), unidades)
         valores = dict(FIJOS_SERVICIOS)
         valores.update({
@@ -448,7 +462,7 @@ def construir_filas_excluidos(excluidos, inv, rs, cuit_val):
             'ProyectoMinero': str(p.get('ProyectoMinero', '')).upper() if p else '',
             'Radicacion': str(p.get('Radicacion', '')).upper() if p else '',
             'DetalleTransitorioDeposito': str(p.get('DetalleTransitorioDeposito', '')) if p else '',
-            'ClasificacionDeArticulo': str(rs['ClasificacionDeArticulo']),
+            'ClasificacionDeArticulo': f.get('clasif') or None,
             'TipoDeFactura': 'DEFINITIVA', 'NumeroDeFactura': inv, 'OrdenDeCompra': None,
             'Descripcion': f['descripcion'], 'Cantidad': f['qty_int'], 'UnidadMedida': f['unidad_nuevo'] or '07 - UNIDAD',
             'PosicionArancelaria': f['ncm'], 'Marca': None, 'Modelo': None,
@@ -477,7 +491,7 @@ def construir_filas(grupo_items, inv, rs, cuit_val, observ=None):
             'ProyectoMinero': str(p.get('ProyectoMinero', '')).upper() if p else '',
             'Radicacion': str(p.get('Radicacion', '')).upper() if p else '',
             'DetalleTransitorioDeposito': str(p.get('DetalleTransitorioDeposito', '')) if p else '',
-            'ClasificacionDeArticulo': str(rs['ClasificacionDeArticulo']),
+            'ClasificacionDeArticulo': f.get('clasif') or None,
             'TipoDeFactura': 'DEFINITIVA', 'NumeroDeFactura': inv, 'OrdenDeCompra': None,
             'Descripcion': f['descripcion'], 'Cantidad': f['qty_int'], 'UnidadMedida': f['unidad_nuevo'] or '07 - UNIDAD',
             'PosicionArancelaria': f['ncm'], 'Marca': 'CATERPILLAR', 'Modelo': 'NO POSEE',
@@ -576,6 +590,7 @@ def procesar(f_madre, f_despacho, f_equipos, f_desc, cond_merca=None):
     df_sub['PCT_DERECHOS'] = df_sub['ITEM'].map(derechos_dict).fillna(0)
     df_sub['CONCEPTO_DER'] = df_sub['ITEM'].map(concepto_dict).fillna('')
     unidades_validas = cargar_unidades_validas()
+    anexo = cargar_anexo()
 
     # Detectar orígenes sin traducción
     col_origen = find_col(df_madre, ['ORIGIN'], ['ORIGEN'])
@@ -641,6 +656,7 @@ def procesar(f_madre, f_despacho, f_equipos, f_desc, cond_merca=None):
             ncm_ok = ncm10 in ncm_validas
             paga_der = pct_der > 0
             incluir = ncm_ok and paga_der
+            clasif = anexo.get(ncm10, '')
             motivo = '' if incluir else ('NCM no incluida en Ley Minera' if not ncm_ok else '0% derechos de importación')
 
             equipo_txt, equipo_estado = buscar_equipo(equipos_inv, equipos_pn, inv, pn_n)
@@ -666,7 +682,7 @@ def procesar(f_madre, f_despacho, f_equipos, f_desc, cond_merca=None):
                 'equipo_txt': equipo_txt, 'equipo_estado': equipo_estado, 'concepto_der': concepto_der,
                 'estado_di': estado_di, 'usado': concepto_der in ('056', '057'),
                 'unidad_di': unidad_di, 'unidad_nuevo': unidad_nuevo, 'unidad_ok': unidad_ok, 'cust_cd': cust_cd,
-                'incluir': incluir, 'motivo': motivo, 'desc_ok': desc_ok,
+                'incluir': incluir, 'motivo': motivo, 'desc_ok': desc_ok, 'clasif': clasif,
             })
 
         validos = [i for i in items_proc if i['incluir']]
@@ -730,7 +746,7 @@ with col_config:
         if f: st.markdown(f'<span class="badge-ok">✓ {n}</span>', unsafe_allow_html=True)
         else: st.markdown(f'<span class="badge-err">✗ {n}</span>', unsafe_allow_html=True)
     st.markdown("<br>**Archivos fijos del sistema:**")
-    for nombre in ["Razón Social", "Proyectos", "NCM Ley Minera", "Plantilla Servicios V5"]:
+    for nombre in ["Razón Social", "Proyectos", "NCM Ley Minera", "Plantilla Servicios V5", "Anexo II Res. 73/26"]:
         st.markdown(f'<span class="badge-fixed">⚙ {nombre}</span>', unsafe_allow_html=True)
 
 st.markdown("---")
@@ -776,9 +792,6 @@ if st.session_state.get('analizado') and 'nro_ref' in st.session_state:
         st.markdown("---")
 
     st.markdown("### 🔎 Revisión previa — Confirmá antes de generar")
-    _clasif_txt = str(st.session_state['rs']['ClasificacionDeArticulo'])
-    if normalizar_clasificacion(_clasif_txt) not in CLASIF_VALIDAS:
-        st.warning(f"⚠️ La clasificación del archivo de Razón Social ('{_clasif_txt}') no coincide con las del formato nuevo ({', '.join(CLASIF_VALIDAS)}).")
 
     for inv, data in preview.items():
         excluidos = data['excluidos']
@@ -800,6 +813,10 @@ if st.session_state.get('analizado') and 'nro_ref' in st.session_state:
         if sin_eq:
             rows_eq = ''.join([f"<div>⚠️ PN <b>{i['pn']}</b> — " + ("equipo no encontrado en Excel Equipos" if i['equipo_estado'] == 'no_encontrado' else "más de un equipo posible para este PN; se dejó vacío") + "</div>" for i in sin_eq])
             st.markdown(f'<div class="excluido-box"><div class="excluido-title">⚠️ Equipos faltantes:</div>{rows_eq}</div>', unsafe_allow_html=True)
+        sin_clasif = [i for i in validos_inv if not i.get('clasif')]
+        if sin_clasif:
+            rows_cl = ''.join([f"<div>⚠️ PN <b>{i['pn']}</b> — NCM {i['ncm10'] or 'sin NCM'} no figura en el Anexo II; ClasificacionDeArticulo queda vacía</div>" for i in sin_clasif])
+            st.markdown(f'<div class="excluido-box"><div class="excluido-title">⚠️ Clasificación de artículo faltante:</div>{rows_cl}</div>', unsafe_allow_html=True)
         sin_proy = [i for i in validos_inv if not i.get('proy')]
         if sin_proy:
             rows_proy = ''.join([f"<div>⚠️ PN <b>{i['pn']}</b> — el cliente {i.get('cust_cd') or '(vacío)'} no está en Proyectos</div>" for i in sin_proy])
